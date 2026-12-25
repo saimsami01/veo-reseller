@@ -203,6 +203,14 @@
   .sep { border: 0; border-top: 1px solid rgba(255,255,255,.14); margin: 24px 0 4px; }
   .btn, .tab, .chip { min-height: 38px; } .btn:focus-visible, .tab:focus-visible, .chip:focus-visible, .month:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  /* ---------- Liquid glass: clear, thin bright rim; the script below also bends what's behind the edges */
+  .glass { background: linear-gradient(180deg, rgba(40,28,150,.20), rgba(26,18,120,.26)); border-color: rgba(255,255,255,.22);
+    -webkit-backdrop-filter: blur(7px) saturate(125%); backdrop-filter: blur(7px) saturate(125%);
+    box-shadow: inset 1.5px 1.5px 1px -.5px rgba(255,255,255,.75), inset -1.5px -1.5px 1px -.5px rgba(255,255,255,.45), inset 0 0 14px rgba(255,255,255,.10), 0 18px 46px rgba(12,6,70,.28); }
+  .glass::before { background: linear-gradient(115deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,0) 22%); }
+  .btn.glassy { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.22);
+    box-shadow: inset 1px 1px 1px rgba(255,255,255,.6), inset -1px -1px 1px rgba(255,255,255,.35), inset 0 0 8px rgba(255,255,255,.10); }
+  .toast.glass { background: rgba(40,28,150,.88); }
 </style>
 </head>
 <body>
@@ -309,6 +317,51 @@ const PLATFORM = { androidtv: "Android TV", firetv: "Fire TV", phone: "Phone", t
     s.style.setProperty("--dx", ((rnd() - .5) * 4) + "vmin"); s.style.setProperty("--dy", ((rnd() - .5) * 3) + "vmin");
     s.style.animationDelay = (-rnd() * 20) + "s, " + (-rnd() * 4) + "s"; sky.append(s);
   }
+})();
+
+// ------------------------------------------------------------------ liquid glass
+// Bends the live background at the edges of each pane, like thick clear glass. Only Chromium browsers can
+// run a filter on what's behind an element; the others keep the clear glass from the stylesheet.
+(function liquid() {
+  if (!/Chrome\/\d/.test(navigator.userAgent) || matchMedia("(prefers-reduced-transparency: reduce)").matches) return;
+  const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("aria-hidden", "true"); svg.style.cssText = "position:absolute;width:0;height:0"; document.body.append(svg);
+  const node = (tag, attrs, parent) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); parent.append(n); return n; };
+  const panes = new WeakMap(); let next = 0;
+
+  /** A picture of the bend: red moves sideways, green moves up and down, mid grey stays put. */
+  function bendMap(w, h, radius, band) {
+    const k = w * h > 120000 ? .5 : 1, W = Math.ceil(w * k), H = Math.ceil(h * k), c = document.createElement("canvas"); c.width = W; c.height = H;
+    const g = c.getContext("2d"), img = g.createImageData(W, H), d = img.data;
+    for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) {
+      const cx = (x + .5) / k - w / 2, cy = (y + .5) / k - h / 2;
+      const qx = Math.abs(cx) - w / 2 + radius, qy = Math.abs(cy) - h / 2 + radius, ox = Math.max(qx, 0), oy = Math.max(qy, 0), len = Math.hypot(ox, oy);
+      const t = Math.min(Math.max(1 - (radius - len - Math.min(Math.max(qx, qy), 0)) / band, 0), 1), curve = len ? (1 - Math.sqrt(1 - t * t)) / len : 0;
+      d[i] = 127.5 - Math.sign(cx) * ox * curve * 127; d[i + 1] = 127.5 - Math.sign(cy) * oy * curve * 127; d[i + 2] = 128; d[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0); return c.toDataURL();
+  }
+  function shape(el) {
+    const w = el.offsetWidth, h = el.offsetHeight; if (w < 8 || h < 8) return;
+    const p = panes.get(el); if (p.w === w && p.h === h) return; p.w = w; p.h = h;
+    const half = Math.min(w, h) / 2, radius = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, half), band = Math.min(radius, 26);
+    if (!band) return;
+    p.f?.remove();
+    const f = p.f = node("filter", { id: p.id, x: 0, y: 0, width: w, height: h, filterUnits: "userSpaceOnUse", primitiveUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB" }, svg);
+    node("feImage", { href: bendMap(w, h, radius, band), x: 0, y: 0, width: w, height: h, preserveAspectRatio: "none", result: "m" }, f);
+    node("feDisplacementMap", { in: "SourceGraphic", in2: "m", scale: 2 * Math.min(band * 2.1, half), xChannelSelector: "R", yChannelSelector: "G" }, f);
+    el.style.backdropFilter = `blur(1.5px) saturate(125%) url(#${p.id})`;
+  }
+  const sizes = new ResizeObserver((list) => list.forEach((e) => shape(e.target)));
+  const small = matchMedia("(max-width: 700px)").matches;
+  function find() {
+    document.querySelectorAll(".glass:not(.toast), .btn.glassy").forEach((el) => {
+      if (panes.has(el) || el.parentElement.closest(".glass, dialog")) return; // glass inside glass has nothing of its own to bend
+      if (small && el.classList.contains("card")) return;                     // very tall panes are too heavy for phones
+      panes.set(el, { id: "lens" + next++ }); sizes.observe(el);
+    });
+  }
+  find(); new MutationObserver(find).observe(document.querySelector(".wrap"), { childList: true, subtree: true });
 })();
 
 function fmtDate(iso) {
